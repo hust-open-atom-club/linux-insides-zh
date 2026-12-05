@@ -1,5 +1,9 @@
 [build]
-  command = "cargo install --locked mdbook && mdbook build"
+  command = """
+rustup toolchain install stable --profile minimal &&
+cargo +stable install --locked --version 0.5.4 mdbook &&
+mdbook build
+"""
   publish = "book/html"
 
 [build.environment]
