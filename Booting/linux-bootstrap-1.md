@@ -419,19 +419,51 @@ Field name:	loadflags
 
 ![minimal stack](images/minimal_stack.png)
 
-BSS段设置
+BSS 段设置
 --------------------------------------------------------------------------------
 
-在我们正式执行 C 代码之前，我们还有2件事情需要完成。1）设置正确的 [BSS](https://en.wikipedia.org/wiki/.bss)段 ；2）检查 `magic` 签名。接下来的代码，首先检查 `magic` 签名 [setup_sig](http://lxr.free-electrons.com/source/arch/x86/boot/setup.ld?v=3.18#L39)，如果签名不对，直接跳转到 `setup_bad` 部分执行代码：
+在转入 C 代码之前，内核设置代码还有最后两项准备工作：
+
+- 校验“魔数”签名
+- 清零 `.bss` 段
+
+首先来看签名校验：
 
 ```assembly
-cmpl	$0x5a5aaa55, setup_sig
-jne	setup_bad
+	cmpl	$0x5a5aaa55, setup_sig
+	jne	setup_bad
 ```
 
-如果 `magic` 签名是对的， 那么我们只要设置好 `BSS` 段，就可以开始执行 C 代码了。
+这段代码将链接器写入的常量 [`setup_sig`](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 与魔数 `0x5a5aaa55` 进行比较。若两者不等，内核设置代码便会跳转到 `setup_bad`，报告致命错误并停止执行。这项检查的目的是确认当前运行的是有效的 Linux 内核设置映像，且已被引导程序正确加载到预期位置。
 
-BSS 段用来存储那些没有被初始化的静态变量。对于这个段使用的内存， Linux 首先使用下面的代码将其全部清零：
+魔数校验通过后，此时段寄存器和栈均已就绪，剩下的唯一初始化工作便是清零 `.bss` 段。`.bss` 段用于存放静态分配但未显式初始化的数据；在将控制权移交给内核更高层的初始化代码之前，必须将这块内存清零。
+
+内核设置代码被加载到内存时，并不能保证这片区域的初始内容全为零。内核设置映像本身也无法提供这一保证，因为 `.bss` 段往往会延伸到设置代码实际加载的内存区域之外。通过计算实模式设置映像的大小，并与 `__bss_start`、`__bss_end` 两个符号的地址进行对比，我们就能验证这一点。内核设置代码的大小由设置头中的 `setup_sects` 字段决定：
+
+> | 字段 | 值 |
+> | --- | --- |
+> | **字段名** | `setup_sects` |
+> | **类型** | 只读 |
+> | **偏移/大小** | `0x1f1/1` |
+> | **协议版本** | 全部 |
+>
+> 内核设置代码的大小，以 512 字节的扇区为单位。若该字段为 `0`，则实际按 `4` 计算。
+>
+> 实模式代码由引导扇区和紧随其后的设置代码组成，其中引导扇区固定占一个 512 字节的扇区。
+>
+> ——《Linux/x86 引导协议》“头部字段详解”中的 `setup_sects` 字段
+
+在本次示例构建中，`setup_sects` 的值为 `31`。加上引导扇区，整个内核实模式映像的大小为 `(31 + 1) * 512 = 0x4000` 字节。在同一次构建的内核输出目录中，使用 [readelf](https://en.wikipedia.org/wiki/Readelf) 工具查看 `arch/x86/boot/setup.elf` 中的 `__bss_start` 与 `__bss_end` 符号，可以看到 `.bss` 段从偏移 `0x3f00` 开始，一直延伸至 `0x5280`，明显超出了映像末尾 `0x4000`：
+
+```bash
+readelf -a arch/x86/boot/setup.elf | grep "bss"
+  [12] .bss              NOBITS          00003f00 004efc 001380 00  WA  0   0 32
+   00     .bstext .header .entrytext .inittext .initdata .text .text32 .rodata .videocards .data .signature .bss
+   145: 00005280     0 NOTYPE  GLOBAL DEFAULT   12 __bss_end
+   169: 00003f00     0 NOTYPE  GLOBAL DEFAULT   12 __bss_start
+```
+
+弄清 `.bss` 段的用途以及清零的必要性之后，我们再来看内核设置代码具体是如何初始化这段内存的：
 
 ```assembly
 	movw	$__bss_start, %di
@@ -442,9 +474,21 @@ BSS 段用来存储那些没有被初始化的静态变量。对于这个段使�
 	rep; stosl
 ```
 
-在这段代码中，首先将 [__bss_start](http://lxr.free-electrons.com/source/arch/x86/boot/setup.ld?v=3.18#L47) 地址放入 `di` 寄存器，然后将 `_end + 3` （4字节对齐） 地址放入 `cx`，接着使用 `xor` 指令将 `ax` 寄存器清零，接着计算 BSS 段的大小 （ `cx` - `di` ），然后将大小放入 `cx` 寄存器。接下来将 `cx` 寄存器除4，最后使用 `rep; stosl` 指令将 `ax` 寄存器的值（0）写入 寄存器整个 BSS 段。 代码执行完成之后，我们将得到如下图所示的 BSS 段:
+这段代码的目标是将从 `__bss_start` 到 `_end` 的整片内存清零。清零操作由 `rep; stosl` 指令完成：`stosl` 会把 `eax` 寄存器中的值写入 `es:di` 指向的内存位置——这也正是我们在内核设置代码一开始就将 `es` 与 `ds` 设为相同值的原因；而 `rep` 前缀则根据 `cx` 寄存器的值，让后面的 `stosl` 重复执行相应次数。
 
-![bss](images/bss.png)
+具体执行时，代码先确定待清零区域的边界：将起始偏移 [`__bss_start`](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 载入 `di`，把 `_end + 3` 载入 `cx`，并用 `xorl` 指令将整个 `eax` 寄存器清零。之所以给 `_end` 加上 3 字节，是因为 `stosl` 每次以双字为单位写入 4 字节；加 3 之后再执行 `subw` 减去起始偏移并通过 `shrw $2, %cx` 右移两位(即除以 4)，即可确保向上取整，覆盖末尾不足 4 字节的部分。边界、计数与零值准备妥当后，便由 `rep; stosl` 完成整段内存的清零。
+
+上述代码执行完毕后，从 `__bss_start` 到 `_end` 的整片内存都已清零。正如前面 `readelf` 的输出所示，这两个符号都是相对于内核设置段起始位置的偏移量。在下图的示例中，引导程序将实模式内核设置映像加载到物理地址 `0x90000`(段地址为 `0x9000`)处，因此它们对应的物理地址分别为：
+
+- `__bss_start`：`0x90000 + 0x3f00 = 0x93f00`，指向 `.bss` 段的起始字节；
+- `__bss_end`：`0x90000 + 0x5280 = 0x95280`，指向紧接在 `.bss` 段之后的边界地址。
+
+下图展示了实模式设置映像、`.bss` 段与早期栈在内存中的相对布局。从低地址到高地址依次为内核引导扇区(Kernel boot sector)、设置头(Setup header)、内核设置代码(Kernel setup code)、`.bss` 段以及栈区域：`.bss` 段紧接在内核设置代码之后(`0x9000:0x3f00` 至 `0x9000:0x5280`)，而早期栈位于 `.bss` 段的高地址一侧，初始栈指针 `SS:SP` 指向 `0x9000:0x9000`(物理地址 `0x99000`)，在压栈时向低地址方向增长。
+
+![实模式内核设置映像、.bss 段与早期栈的内存布局](images/early-bss.svg)
+
+> [!IMPORTANT]
+> `__bss_start` 和 `__bss_end` 的偏移量取决于 Linux 内核版本与构建配置，对应的物理地址还取决于引导程序所采用的加载基址。你在自己机器上观察到的地址可能与图中示例不同。
 
 跳转到 main 函数
 --------------------------------------------------------------------------------
