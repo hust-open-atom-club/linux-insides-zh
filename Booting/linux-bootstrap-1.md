@@ -23,79 +23,42 @@
 尽管这是一系列关于 Linux 内核的文章，我们在第一章并不会从内核代码开始。电脑在你按下电源开关的时候，就开始工作。主板发送信号给[电源](https://en.wikipedia.org/wiki/Power_supply)，而电源收到信号后会给电脑供应合适的电量。一旦主板收到了[电源备妥信号](https://en.wikipedia.org/wiki/Power_good_signal)，它会尝试启动 CPU 。CPU 则复位寄存器的所有数据，并设置每个寄存器的预定值。
 
 
-[80386](https://en.wikipedia.org/wiki/Intel_80386) 
-以及后来的 CPUs 在电脑复位后，在 CPU 寄存器中定义了如下预定义数据：
+[8086](https://en.wikipedia.org/wiki/Intel_8086) 的地址总线宽 20 位，物理地址范围为 `0x00000` 至 `0xFFFFF`。在[实模式](https://en.wikipedia.org/wiki/Real_mode)下，处理器将 16 位段值左移 4 位，再加上段内偏移量。8086 复位时，代码段寄存器 CS 为 `0xFFFF`，指令指针 IP 为 `0x0000`。因此，第一条指令的逻辑地址为 `FFFF:0000`，对应的物理地址为：
 
-```
-IP          0xfff0
-CS selector 0xf000
-CS base     0xffff0000
+```text
+(0xFFFF << 4) + 0x0000 = 0xFFFF0
 ```
 
-处理器开始在[实模式](https://en.wikipedia.org/wiki/Real_mode)工作。我们需要退回一点去理解在这种模式下的内存分段机制。从 [8086](https://en.wikipedia.org/wiki/Intel_8086)到现在的 Intel 64 位  CPU，所有 x86兼容处理器都支持实模式。8086 处理器有一个20位寻址总线，这意味着它可以对0到 2^20  位地址空间（ 1MB ）进行操作。不过它只有16位的寄存器，所以最大寻址空间是  2^16 即 0xffff （64 KB）。实模式使用[段式内存管理](http://en.wikipedia.org/wiki/Memory_segmentation) 来管理整个内存空间。所有内存被分成固定的65536字节（64 KB） 大小的小块。由于我们不能用16位寄存器寻址大于 64KB 的内存，一种替代的方法被设计出来了。一个地址包括两个部分：数据段起始地址和从该数据段起的偏移量。为了得到内存中的物理地址，我们要让数据段乘16并加上偏移量：
+处理器复位后读取第一条指令的地址称为[复位向量](https://en.wikipedia.org/wiki/Reset_vector)。[80386](https://en.wikipedia.org/wiki/Intel_80386) 及后续处理器也从实模式启动，但复位时 CS 的可见值为 `0xF000`，其隐藏的段基址由硬件设为 `0xFFFF0000`。将初始指令偏移量 `0xFFF0` 加到这个基址上，就得到这一代及后续处理器的复位向量：
 
-```
-PhysicalAddress = Segment * 16 + Offset
-```
-
-举个例子，如果 `CS:IP` 是 `0x2000:0x0010`, 则对应的物理地址将会是： 
-
-```python
->>> hex((0x2000 << 4) + 0x0010)
-'0x20010'
+```text
+0xFFFF0000 + 0xFFF0 = 0xFFFFFFF0
 ```
 
-不过如果我们使用16位2进制能表示的最大值进行寻址：`0xffff:0xffff`，根据上面的公式，结果将会是：
+这个地址位于 4 GiB 边界以下 16 字节处，通常存放一条跳转到固件入口的指令。例如，[coreboot](https://www.coreboot.org/) 的[复位入口](https://github.com/coreboot/coreboot/blob/main/src/cpu/x86/entry16.S)跳转到 `_start16bit`：
 
-```python
->>> hex((0xffff << 4) + 0xffff)
-'0x10ffef'
-```
-
-这超出 1MB 65519 字节。既然实模式下， CPU 只能访问 1MB 地址空间，禁用 [A20线](https://en.wikipedia.org/wiki/A20_line) 后 `0x10ffef` 将变为 `0x00ffef`。
-
-我们了解了实模式和在实模式下的内存寻址方式，让我们来回头继续来看复位后的寄存器值。
-
-`CS` 寄存器包含两个部分：可视段选择器和隐含基址。 结合之前定义的 `CS` 基址和 `IP` 值，逻辑地址应该是：
-
-```
-0xffff0000:0xfff0
-```
-
-这种形式的起始地址为EIP寄存器里的值加上基址地址：
-
-```python
->>> 0xffff0000 + 0xfff0
-'0xfffffff0'
-```
-
-得到的 `0xfffffff0` 是位于 4GB - 16 字节处的地址。 这个地方是 [复位向量(Reset vector)](http://en.wikipedia.org/wiki/Reset_vector) 。 这是CPU在重置后期望执行的第一条指令的内存地址。它包含一个 [jump](http://en.wikipedia.org/wiki/JMP_%28x86_instruction%29) 指令，这个指令通常指向BIOS入口点。举个例子，如果访问 [coreboot](http://www.coreboot.org/) 源代码，将看到：
-
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/cpu/x86/entry16.S#L155-L159 -->
 ```assembly
-	.section ".reset", "ax", %progbits
-	.code16
-.globl	_start
+  /* This is the first instruction the CPU runs when coming out of reset. */
+.section ".reset", "ax", %progbits
+.globl _start
 _start:
-	.byte  0xe9
-	.int   _start16bit - ( . + 2 )
-	...
+	jmp		_start16bit
 ```
 
-上面的跳转指令（ [opcode](http://ref.x86asm.net/coder32.html#xE9) - 0xe9）跳转到地址  `_start16bit - ( . + 2)` 去执行代码。 `reset` 段是 `16` 字节代码段， 起始于地址 
-`0xfffffff0`(`src/cpu/x86/16bit/reset16.ld`)，因此 CPU 复位之后，就会跳到这个地址来执行相应的代码 ：
+coreboot 的[链接脚本](https://github.com/coreboot/coreboot/blob/main/src/arch/x86/bootblock.ld)定义了复位向量的地址，并将包含这条跳转指令的 `.reset` 段放在该地址：
 
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/arch/x86/bootblock.ld#L8-L8 -->
+```linker-script
+#define RESET_VECTOR 0xfffffff0
 ```
-SECTIONS {
-	/* Trigger an error if I have an unuseable start address */
- 	_bogus = ASSERT(_start16bit >= 0xffff0000, "_start16bit too low. Please report.");
-	_ROMTOP = 0xfffffff0;
-	. = _ROMTOP;
+
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/arch/x86/bootblock.ld#L78-L81 -->
+```linker-script
+	. = RESET_VECTOR;
 	.reset . : {
 		*(.reset);
-		. = 15;
-		BYTE(0x00);
 	}
-}
 ```
 
 现在BIOS已经开始工作了。在初始化和检查硬件之后，需要寻找到一个可引导设备。可引导设备列表存储在在 BIOS 配置中, BIOS 将根据其中配置的顺序，尝试从不同的设备上寻找引导程序。对于硬盘，BIOS  将尝试寻找引导扇区。如果在硬盘上存在一个MBR分区，那么引导扇区储存在第一个扇区(512字节)的头446字节，引导扇区的最后必须是 `0x55` 和 `0xaa` ，这2个字节称为魔术字节（Magic Bytes)，如果 BIOS 看到这2个字节，就知道这个设备是一个可引导设备。举个例子：
@@ -176,13 +139,13 @@ PhysicalAddress = Segment * 16 + Offset
 0x000F0000 - 0x000FFFFF - System BIOS
 ```
 
-如果你的记性不错，在看到这张表的时候，一定会跳出来一个问题。在上面的章节中，我说了 CPU 执行的第一条指令是在地址 `0xFFFFFFF0` 处，这个地址远远大于 `0xFFFFF` ( 1MB )。那么实模式下的 CPU 是如何访问到这个地址的呢？文档 [coreboot](http://www.coreboot.org/Developer_Manual/Memory_map) 给出了答案:
+80386 及后续处理器的复位向量 `0xFFFFFFF0` 超出了上表列出的低端 1 MiB 内存范围。处理器通过复位时的隐藏 CS 基址访问这个高地址。以 [coreboot 的内存映射](http://www.coreboot.org/Developer_Manual/Memory_map)为例，系统将固件 ROM 映射到以下物理地址范围：
 
 ```
 0xFFFE_0000 - 0xFFFF_FFFF: 128 kilobyte ROM mapped into address space
 ```
 
-`0xFFFFFFF0` 这个地址被映射到了 ROM，因此 CPU 执行的第一条指令来自于 ROM，而不是 RAM。
+这个范围包含 `0xFFFFFFF0`，因此处理器复位后从固件 ROM 读取第一条指令。
 
 引导程序
 --------------------------------------------------------------------------------
