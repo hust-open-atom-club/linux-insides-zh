@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - master
+  pull_request:
+    branches:
+      - master
   workflow_dispatch:
 
 concurrency:
-  group: mdbook-pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('mdbook-pr-{0}', github.event.number) || 'mdbook-pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -38,6 +41,7 @@ jobs:
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pages: write

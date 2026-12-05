@@ -82,10 +82,11 @@ the Git diff and that unrelated working-tree changes remain untouched.
 
 ## CI and deployment
 
-`.github/workflows/mdbook.yml` runs on pushes to `master` and by manual
-dispatch. It installs `mdbook`, builds the project, uploads `book/html`, and
-deploys that HTML output to GitHub Pages. PDF and EPUB are configured as
-optional mdBook outputs and are not deployed by this workflow.
+`.github/workflows/mdbook.yml` runs on pushes to `master`, on pull requests
+that target `master`, and by manual dispatch. It installs `mdbook`, builds the
+project, and uploads `book/html`. Pushes to `master` and manual dispatches also
+deploy that HTML output to GitHub Pages; pull requests only build. PDF and EPUB
+are configured as optional mdBook outputs and are not deployed by this workflow.
 
 ## Translation workflow
 
