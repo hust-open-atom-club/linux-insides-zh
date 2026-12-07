@@ -1,4 +1,4 @@
-Linux 资源限制
+资源限制
 ================================================================================
 
 系统中的每个进程都会使用一定量的资源，例如文件、CPU 时间、内存等。
@@ -86,7 +86,7 @@ prlimit64(0, RLIMIT_STACK, NULL, {rlim_cur=8192*1024, rlim_max=RLIM64_INFINITY})
 | RLIMIT_CORE       | [core](https://man7.org/linux/man-pages/man5/core.5.html) 文件的最大大小                   |
 | RLIMIT_RSS        | 可以为进程分配的 RAM 字节数                                                                |
 | RLIMIT_NPROC      | 用户可以创建的最大进程数                                                                   |
-| RLIMIT_NOFILE     | 进程可以打开的最大文件描述符数量                                                            |
+| RLIMIT_NOFILE     | 新分配的文件描述符编号必须小于此值                                                           |
 | RLIMIT_MEMLOCK    | 通过 [mlock](https://man7.org/linux/man-pages/man2/mlock.2.html) 锁定到 RAM 的最大字节数   |
 | RLIMIT_AS         | 虚拟内存的最大大小（以字节为单位）                                                          |
 | RLIMIT_LOCKS      | [flock](https://linux.die.net/man/1/flock) 和与锁相关的 [fcntl](https://man7.org/linux/man-pages/man2/fcntl.2.html) 调用的最大数量 |
@@ -94,7 +94,7 @@ prlimit64(0, RLIMIT_STACK, NULL, {rlim_cur=8192*1024, rlim_max=RLIM64_INFINITY})
 | RLIMIT_MSGQUEUE   | 可以为 [POSIX 消息队列](https://man7.org/linux/man-pages/man7/mq_overview.7.html) 分配的字节数 |
 | RLIMIT_NICE       | 进程可以设置的最大 [nice](https://linux.die.net/man/1/nice) 值                             |
 | RLIMIT_RTPRIO     | 最大实时优先级的值                                                                         |
-| RLIMIT_RTTIME     | 在实时调度策略下，在不进行阻塞系统调用的情况下，进程可以调度的最大微秒数                        |
+| RLIMIT_RTTIME     | 实时进程在未执行阻塞系统调用期间可累计消耗的 CPU 时间上限（微秒）                         |
 
 如果你查看开源项目的源代码，你会发现读取或更新资源限制是非常常见的操作。
 
@@ -117,10 +117,10 @@ if (limit.rlim_cur < global.maxsock) {
 
 我们刚刚从用户空间的角度简单了解了资源限制的相关内容，现在让我们来看看这些系统调用在 Linux 内核中的实现。
 
-Linux 内核中的资源限制
+内核中的资源限制
 --------------------------------------------------------------------------------
 
-`getrlimit` 和 `setrlimit` 系统调用的实现很相似。二者都会执行 `do_prlimit` 函数，该函数是 `prlimit` 系统调用的核心实现，然后二者在用户空间与指定的 `rlimit` 结构之间复制数据：
+`getrlimit` 和 `setrlimit` 系统调用的实现很相似，都依赖 `prlimit` 系统调用的核心实现 `do_prlimit`。区别在于复制时机：`getrlimit` 先调用 `do_prlimit`，调用成功后再将结果复制到用户空间；`setrlimit` 先从用户空间复制新的限制值，复制成功后才调用 `do_prlimit`：
 
 `getrlimit`：
 
