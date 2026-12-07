@@ -333,32 +333,65 @@ ENDPROC(memset)
 堆初始化
 --------------------------------------------------------------------------------
 
-当堆栈和bss段在[header.S](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18)中被初始化之后 (细节请参考上一篇[part](linux-bootstrap-1.md))， 内核需要初始化全局堆，全局堆的初始化是通过 [`init_heap`](http://lxr.free-electrons.com/source/arch/x86/boot/main.c?v=3.18#L116) 函数实现的。
+在上一节中，我们已经看到了栈和 `BSS` 内存区域的初始化过程。下一步是初始化[堆](https://en.wikipedia.org/wiki/Memory_management#HEAP)内存区域。堆的初始化在 `init_heap` 函数中完成：
 
-代码首先检查内核设置头中的[`loadflags`](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18#L321)是否设置了 [`CAN_USE_HEAP`](http://lxr.free-electrons.com/source/arch/x86/include/uapi/asm/bootparam.h?v=3.18#L21)标志。 如果该标记被设置了，那么代码将计算堆栈的结束地址：:
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/main.c#L118-L131 -->
+```C
+static void init_heap(void)
+{
+	char *stack_end;
+
+	if (boot_params.hdr.loadflags & CAN_USE_HEAP) {
+		stack_end = (char *) (current_stack_pointer - STACK_SIZE);
+		heap_end = (char *) ((size_t)boot_params.hdr.heap_end_ptr + 0x200);
+		if (heap_end > stack_end)
+			heap_end = stack_end;
+	} else {
+		/* Boot protocol 2.00 only, no heap available */
+		puts("WARNING: Ancient bootloader, some functionality may be limited!\n");
+	}
+}
+```
+
+首先，`init_heap` 检查内核启动头中的 `CAN_USE_HEAP` 标志。内核启动协议对这个标志有如下说明：
+
+> 第 7 位 (write): CAN_USE_HEAP
+>
+> 将此标志设为 1，表示 `heap_end_ptr` 中的值有效。如果此标志为 0，启动代码的部分功能将不可用。
+>
+> ——《Linux/x86 启动协议》，“头字段详解”，`loadflags`
+
+如果没有设置这一位，我们就会看到上面的警告信息。否则，内核就会初始化堆内存区域。堆的起点由 `HEAP` 指针确定，该指针指向内核启动映像的末尾：
 
 ```C
-    char *stack_end;
-    
-    //%P1 is (-STACK_SIZE)
-    if (boot_params.hdr.loadflags & CAN_USE_HEAP) {
-        asm("leal %P1(%%esp),%0"
-            : "=r" (stack_end) : "i" (-STACK_SIZE));
+char *HEAP = _end;
 ```
 
-换言之`stack_end = esp - STACK_SIZE`.
+现在需要确定堆的大小。Linux 内核启动协议中还有一条提示：
 
-在计算了堆栈结束地址之后，代码计算了堆的结束地址：
+> ### `heap_end_ptr`
+>
+> | 属性 | 值 |
+> | ---- | ---- |
+> | **类型** | Write (必填) |
+> | **偏移量 / 大小** | `0x224` / `2` 字节 |
+> | **协议版本** | `2.01+` |
+>
+> 计算启动阶段栈和堆所占区域的末端相对于实模式代码起点的偏移量，减去 `0x0200`，并将结果填入此字段。
+>
+> ——《Linux/x86 启动协议》，“头字段详解”，`heap_end_ptr`
 
-```c
+GRUB 引导加载程序将这个值设为：
 
-    //heap_end = heap_end_ptr + 512
-    heap_end = (char *)((size_t)boot_params.hdr.heap_end_ptr + 0x200);
+```C
+#define GRUB_LINUX_HEAP_END_OFFSET	(0x9000 - 0x200)
 ```
 
-接下来代码判断 `heap_end` 是否大于 `stack_end`，如果条件成立，将 `stack_end` 设置成 `heap_end`（这么做是因为在大部分系统中全局堆和堆栈是相邻的，但是增长方向是相反的）。
+这样得到的 `heap_end` 初值为 `0x9000`。此时，内核启动代码会计算栈的下界地址 `stack_end` (`current_stack_pointer - STACK_SIZE`)。初始栈的大小由 `STACK_SIZE` 宏定义，为 1024 字节。由于 GRUB 将栈指针设为 `0x9000`，而栈向低地址增长，算出的 `stack_end` 就低于 `0x9000`。为了避免堆和栈重叠，内核启动代码会比较两者的边界地址。如果堆的上限 `heap_end` 高于栈的下界 `stack_end`，就将 `heap_end` 设为 `stack_end`，将堆的上限降到栈的下界。这样，堆就位于 `BSS` 段上方，从那里向高地址延伸，直到栈的下界。最终的内存布局如下图所示：
 
-到这里为止，全局堆就被正确初始化了。在全局堆被初始化之后，我们就可以使用 `GET_HEAP` 方法。至于这个函数的实现和使用，我们将在后续的章节中看到。
+![早期堆布局](images/early-heap.svg)
+
+至此，堆就初始化完成了，我们将在后续章节中看到它的用法。
 
 检查CPU类型
 --------------------------------------------------------------------------------
