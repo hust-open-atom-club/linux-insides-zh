@@ -615,6 +615,8 @@ readelf -a arch/x86/boot/setup.elf | grep "bss"
 
 关于 Linux 内核内幕的第一部分到此结束。如果你有任何问题或建议，欢迎在 X 上联系我 - [0xAX](https://twitter.com/0xAX)，或者给我发[邮件](mailto:anotherworldofworld@gmail.com)，也可以直接创建一个 [issue](https://github.com/0xAX/linux-insides/issues/new)。在下一部分中，我们将看到 Linux 内核设置过程中执行的第一段 C 代码，以及 `memset`、`memcpy` 等内存例程的实现、早期控制台的实现与初始化，等等。
 
+**如果你发现文中描述有任何问题，请提交一个 PR 到 [linux-insides-zh](https://github.com/hust-open-atom-club/linux-insides-zh) 。**
+
 ## 相关链接
 
 以下是阅读本部分时可能对你有帮助的链接：
