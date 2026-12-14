@@ -1,118 +1,156 @@
-内核引导过程. 第一部分.
-================================================================================
+# 内核引导过程：第一部分
 
-从引导加载程序内核
---------------------------------------------------------------------------------
+如果你读过我之前关于 Linux x86_64 [汇编语言](https://en.wikipedia.org/wiki/Assembly_language)的[文章](https://github.com/0xAX/asm)，你可能会发现我已经开始对底层编程产生兴趣。我写过一系列关于 [x86_64](https://en.wikipedia.org/wiki/X86-64) Linux 汇编编程的文章，同时也开始研究 Linux 内核源代码。我一直对底层发生的事情着迷：程序如何在 CPU 上执行，它们在内存中如何布局，内核如何调度进程和管理资源，网络协议栈在底层如何运作，以及许多其他细节。这个系列就是我分享这段探索历程的方式。
 
-如果看过我在这之前的[文章](http://0xax.blogspot.com/search/label/asm)，你就会知道我已经开始涉足底层的代码编写。我写了一些关于 Linux x86_64  汇编的文章。同时，我开始深入研究 Linux 源代码。底层是如何工作的，程序是如何在电脑上运行的，它们是如何在内存中定位的，内核是如何管理进程和内存，网络堆栈是如何在底层工作的等等，这些我都非常感兴趣。因此，我决定去写另外的一系列文章关于 **x86_64** 框架的 Linux 内核。
+> [!NOTE]
+> 这不是 Linux 内核的官方文档，而是一个学习项目。我不是专业的 Linux 内核开发者，日常工作中也不编写内核代码。学习 Linux 内核的工作原理只是我的爱好。如果你发现有不清楚的地方、发现错误，或者有任何问题或建议，欢迎随时联系我：你可以在 X 上找我 [0xAX](https://twitter.com/0xAX)，给我发[邮件](mailto:anotherworldofworld@gmail.com)，或者提交一个新的 [issue](https://github.com/0xAX/linux-insides/issues/new)。我始终欢迎并感谢你的反馈。
 
-*注意这不是官方文档，只是学习和分享知识*
+这个系列的主要目标是为想要开始学习 Linux 内核工作原理的读者提供一份指南。我们不仅会探究内核做了什么，还会尝试理解它是如何做的以及为什么这样做。尽管这些内容力求让每一个对 Linux 内核感兴趣的人都能看懂，但仍然强烈建议你在开始阅读这些笔记之前具备一些基础知识。如果你想动手试验内核代码，首先最好安装一个 [Linux 发行版](https://en.wikipedia.org/wiki/Linux_distribution)。此外，在这些页面中我们会看到大量 [C](https://en.wikipedia.org/wiki/C_(programming_language)) 和[汇编](https://en.wikipedia.org/wiki/Assembly_language)代码，因此非常需要你对这两种编程语言有良好的理解。
 
-**需要的基础知识**
+> [!IMPORTANT]
+> 我开始写这个系列时，内核的最新版本是 `3.18`。从那以后发生了很多变化，我正在尽可能地更新内容以反映现代内核，目前的重点是 v7.3+。随着内核的演进，我会继续修订这些文章。
 
-* 理解 C 代码
-* 理解 汇编语言 代码 （AT&T 语法）
+介绍就到这里，让我们开始深入 Linux 内核吧！
 
-不管怎样，如果你才开始学一些，我会在这些文章中尝试去解释一些部分。好了，小的介绍结束，我们开始深入内核和底层。
+## 神奇的电源按钮，接下来会发生什么？
 
-我们的文章是基于 Linux 内核 3.18 版本进行的，如果后续的内核版本有任何改变，我将作出相应的更新。
+尽管这是一系列关于 Linux 内核的文章，我们并不会直接从内核代码开始。首先，让我们退一步，看看在内核登场之前发生了什么。一切都从你打开电脑的那一刻开始，我们也将从这里讲起。
 
-神奇的电源按钮，接下来会发生什么？
---------------------------------------------------------------------------------
+当你按下笔记本或台式电脑上那个“神奇”的电源按钮时，[主板](https://en.wikipedia.org/wiki/Motherboard)会向[电源](https://en.wikipedia.org/wiki/Power_supply)发送信号。作为响应，电源会向电脑的其他组件提供合适的电量。一旦主板收到[电源备妥信号](https://en.wikipedia.org/wiki/Power_good_signal)，它就会触发 CPU 启动。随后 CPU 执行复位：清除寄存器中残留的数据，并为每个寄存器加载预定义的值，为引导过程的第一条指令做好准备。
 
-尽管这是一系列关于 Linux 内核的文章，我们在第一章并不会从内核代码开始。电脑在你按下电源开关的时候，就开始工作。主板发送信号给[电源](https://en.wikipedia.org/wiki/Power_supply)，而电源收到信号后会给电脑供应合适的电量。一旦主板收到了[电源备妥信号](https://en.wikipedia.org/wiki/Power_good_signal)，它会尝试启动 CPU 。CPU 则复位寄存器的所有数据，并设置每个寄存器的预定值。
+每个 **x86_64** 处理器都从一种叫做[实模式](https://en.wikipedia.org/wiki/Real_mode)的特殊模式开始执行。这种模式的存在是出于历史原因，即为了与最早的处理器保持兼容。从最初的 [8086](https://en.wikipedia.org/wiki/Intel_8086) 到如今的现代 64 位 CPU，所有 x86 兼容处理器都支持实模式。
 
+**8086** 是一款 16 位微处理器。这基本上意味着它的通用寄存器和指令指针都是 `16` 位宽。然而，这款芯片却设计了 `20-bit` 的物理内存地址总线，也就是用于选择内存位置的一组电气线路。借助 `20` 根地址线，CPU 可以形成从 `0x00000` 到 `0xFFFFF` 的地址，恰好能够访问 `1 MB`(即 `2^20` 字节)的物理内存。
 
-[80386](https://en.wikipedia.org/wiki/Intel_80386) 
-以及后来的 CPUs 在电脑复位后，在 CPU 寄存器中定义了如下预定义数据：
+由于 **8086** 处理器的寄存器只有 `16` 位宽，它们能存放的最大值是 `0xFFFF`，即 `65_535`。这意味着，仅使用单个 16 位的值，CPU 一次最多只能直接寻址 64 KB 的内存。这就引出了一个问题：一个只有 16 位寄存器的处理器如何访问 20 位的地址？答案是[内存分段](https://en.wikipedia.org/wiki/Memory_segmentation)。
+
+为了利用 20 位地址总线提供的整个 1 MB 空间，**8086** 使用了段。每个段最长 `65_536` 字节，并且可以从任意 16 字节边界开始，因此段与段之间可能会重叠。CPU 不是只用一个值来标识内存位置，而是使用两个值：
+
+1. 段选择子：标识一个 64 KB 段的起始位置(基地址)，由 `cs`(代码段)寄存器的值表示。
+2. 偏移量：指定目标地址在该段内的偏移距离，由 `ip` 寄存器的值表示。
+
+对于要执行的指令来说，使用的就是 `cs` 和 `ip` 寄存器。数据则以同样的方式通过 `ds`、`es` 和 `ss` 段寄存器来访问。
+
+在实模式下，给定段选择子对应的基地址按如下方式计算：
 
 ```
-IP          0xfff0
-CS selector 0xf000
-CS base     0xffff0000
+Base Address = Segment Selector << 4
 ```
 
-处理器开始在[实模式](https://en.wikipedia.org/wiki/Real_mode)工作。我们需要退回一点去理解在这种模式下的内存分段机制。从 [8086](https://en.wikipedia.org/wiki/Intel_8086)到现在的 Intel 64 位  CPU，所有 x86兼容处理器都支持实模式。8086 处理器有一个20位寻址总线，这意味着它可以对0到 2^20  位地址空间（ 1MB ）进行操作。不过它只有16位的寄存器，所以最大寻址空间是  2^16 即 0xffff （64 KB）。实模式使用[段式内存管理](http://en.wikipedia.org/wiki/Memory_segmentation) 来管理整个内存空间。所有内存被分成固定的65536字节（64 KB） 大小的小块。由于我们不能用16位寄存器寻址大于 64KB 的内存，一种替代的方法被设计出来了。一个地址包括两个部分：数据段起始地址和从该数据段起的偏移量。为了得到内存中的物理地址，我们要让数据段乘16并加上偏移量：
+为了计算最终的物理内存地址，CPU 会将基地址与偏移量相加：
 
 ```
-PhysicalAddress = Segment * 16 + Offset
+Physical Address = Base Address + Offset
 ```
 
-举个例子，如果 `CS:IP` 是 `0x2000:0x0010`, 则对应的物理地址将会是： 
+例如，如果 `cs:ip` 的值是 `0x2000:0x0010`，那么对应的物理地址将是：
 
 ```python
 >>> hex((0x2000 << 4) + 0x0010)
 '0x20010'
 ```
 
-不过如果我们使用16位2进制能表示的最大值进行寻址：`0xffff:0xffff`，根据上面的公式，结果将会是：
+如果我们取段选择子和偏移量的最大可能值 `0xFFFF:0xFFFF`，得到的地址将是：
 
 ```python
 >>> hex((0xffff << 4) + 0xffff)
 '0x10ffef'
 ```
 
-这超出 1MB 65519 字节。既然实模式下， CPU 只能访问 1MB 地址空间，禁用 [A20线](https://en.wikipedia.org/wiki/A20_line) 后 `0x10ffef` 将变为 `0x00ffef`。
+这样我们就得到了地址 `0x10FFEF`，它超出 1 MB 边界 `65_519` 字节。由于在最初的 **8086** CPU 的实模式下，CPU 只能访问前 1 MB 内存，任何高于 `0xFFFFF` 的地址都会回绕到地址空间的起始处。在现代的 **386+** CPU 上，即使在实模式下物理总线也更宽，但地址计算仍然基于 `segment:offset`。
 
-我们了解了实模式和在实模式下的内存寻址方式，让我们来回头继续来看复位后的寄存器值。
+现在我们已经了解了实模式的基础知识及其内存寻址的局限，让我们回到硬件复位之后的状态。
 
-`CS` 寄存器包含两个部分：可视段选择器和隐含基址。 结合之前定义的 `CS` 基址和 `IP` 值，逻辑地址应该是：
+## 复位后执行的第一段代码
 
-```
-0xffff0000:0xfff0
-```
+系统刚刚上电，复位信号已经释放，处理器正在苏醒并准备执行第一条指令。[80386](https://en.wikipedia.org/wiki/Intel_80386) 及之后的 CPU 在硬件复位后会设置如下[寄存器](https://en.wikipedia.org/wiki/X86#x86_registers)值：
 
-这种形式的起始地址为EIP寄存器里的值加上基址地址：
+| 寄存器             | 值           | 含义                                                                           |
+| ------------------ | ------------ | ------------------------------------------------------------------------------ |
+| `ip`               | `0xFFF0`     | 指令指针；执行从当前代码段内的此处开始                                         |
+| `cs` (selector)    | `0xF000`     | 复位后可见的代码段选择子值                                                     |
+| `cs` (base)        | `0xFFFF0000` | 复位期间加载到 `cs` 中的隐藏描述符基地址                                       |
+
+在实模式下，基地址通常是将 16 位段选择子的值左移 4 位，从而得到一个 20 位的物理地址。然而，在硬件复位之后，第一条指令会位于一个特殊的地址。我们可以看到，`cs` 寄存器中的段选择子被加载为 `0xF000`，而隐藏的基地址被加载为 `0xFFFF0000`。处理器不会使用通常的公式来计算地址，而是将这个值用作第一条指令的基地址。有了基地址和偏移量(来自 `ip` 寄存器)的值，起始地址将是：
 
 ```python
->>> 0xffff0000 + 0xfff0
+>>> hex(0xffff0000 + 0xfff0)
 '0xfffffff0'
 ```
 
-得到的 `0xfffffff0` 是位于 4GB - 16 字节处的地址。 这个地方是 [复位向量(Reset vector)](http://en.wikipedia.org/wiki/Reset_vector) 。 这是CPU在重置后期望执行的第一条指令的内存地址。它包含一个 [jump](http://en.wikipedia.org/wiki/JMP_%28x86_instruction%29) 指令，这个指令通常指向BIOS入口点。举个例子，如果访问 [coreboot](http://www.coreboot.org/) 源代码，将看到：
+我们得到了 `0xFFFFFFF0`，它位于 4GB 以下 16 字节处。这是 CPU 复位后开始执行的第一个地址。这个地址有一个特殊的名字：[复位向量](https://en.wikipedia.org/wiki/Reset_vector)。它是 CPU 期望在复位后找到第一条待执行指令的内存位置。通常它包含一条[跳转](https://en.wikipedia.org/wiki/JMP_%28x86_instruction%29)(`jmp`)指令，指向 [BIOS](https://en.wikipedia.org/wiki/BIOS) 或 [UEFI](https://en.wikipedia.org/wiki/UEFI) 的入口点。例如，如果我们查看 [coreboot](https://www.coreboot.org/) 的[源代码](https://github.com/coreboot/coreboot/blob/main/src/cpu/x86/entry16.S)，就会在那里看到它：
 
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/cpu/x86/entry16.S#L155-L159 -->
 ```assembly
-	.section ".reset", "ax", %progbits
-	.code16
-.globl	_start
+  /* This is the first instruction the CPU runs when coming out of reset. */
+.section ".reset", "ax", %progbits
+.globl _start
 _start:
-	.byte  0xe9
-	.int   _start16bit - ( . + 2 )
-	...
+	jmp		_start16bit
 ```
 
-上面的跳转指令（ [opcode](http://ref.x86asm.net/coder32.html#xE9) - 0xe9）跳转到地址  `_start16bit - ( . + 2)` 去执行代码。 `reset` 段是 `16` 字节代码段， 起始于地址 
-`0xfffffff0`(`src/cpu/x86/16bit/reset16.ld`)，因此 CPU 复位之后，就会跳到这个地址来执行相应的代码 ：
+为了证明这段代码位于 `0xFFFFFFF0` 地址处，我们可以查看[链接器脚本](https://github.com/coreboot/coreboot/blob/main/src/arch/x86/bootblock.ld)：
 
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/arch/x86/bootblock.ld#L8-L8 -->
+```linker-script
+#define RESET_VECTOR 0xfffffff0
 ```
-SECTIONS {
-	/* Trigger an error if I have an unuseable start address */
- 	_bogus = ASSERT(_start16bit >= 0xffff0000, "_start16bit too low. Please report.");
-	_ROMTOP = 0xfffffff0;
-	. = _ROMTOP;
+
+<!-- https://raw.githubusercontent.com/coreboot/coreboot/refs/heads/main/src/arch/x86/bootblock.ld#L78-L81 -->
+```linker-script
+	. = RESET_VECTOR;
 	.reset . : {
 		*(.reset);
-		. = 15;
-		BYTE(0x00);
 	}
-}
 ```
 
-现在BIOS已经开始工作了。在初始化和检查硬件之后，需要寻找到一个可引导设备。可引导设备列表存储在在 BIOS 配置中, BIOS 将根据其中配置的顺序，尝试从不同的设备上寻找引导程序。对于硬盘，BIOS  将尝试寻找引导扇区。如果在硬盘上存在一个MBR分区，那么引导扇区储存在第一个扇区(512字节)的头446字节，引导扇区的最后必须是 `0x55` 和 `0xaa` ，这2个字节称为魔术字节（Magic Bytes)，如果 BIOS 看到这2个字节，就知道这个设备是一个可引导设备。举个例子：
+地址 `0xFFFFFFF0` 远大于 `0xFFFFF`(1MB)。CPU 如何在实模式下访问这个地址？答案就是我们在上面看到的 `cs` 寄存器的隐藏基地址。通常的 `selector << 4` 公式无法得出高于 `0x10FFEF` 的地址，但在复位后，基地址是 `0xFFFF0000`，因此即使在实模式下，CPU 也能到达 4GB 地址空间的顶端。这种情况只会持续到第一次远跳转重新加载 `cs` 为止。此后，基地址又会按照通常的方式计算。
+
+当 CPU 苏醒时，它会读取 `0xFFFFFFF0` 地址处的跳转指令，跳转到固件中，漫长的引导过程链条由此开始。这是引导 Linux 内核之路上的第一步。
+
+## 从通电到引导程序
+
+前面我们讲到，CPU 会从复位向量跳转到固件。在传统 PC 上，这个固件就是 BIOS；而在现代计算机上，则是 UEFI。接下来的几个部分将介绍传统 PC 使用 BIOS 的引导过程，UEFI 的引导过程或许会在之后介绍。
+
+BIOS 的首要任务是让系统进入可工作的状态。它会执行一系列硬件检查和初始化工作，包括内存测试、外围设备设置、芯片组配置等，这些都属于 [POST](https://en.wikipedia.org/wiki/Power-on_self-test)(加电自检)流程的一部分。所有检查完成后，下一步就是寻找可以引导的操作系统。BIOS 并不会随便挑一块磁盘，而是按照引导顺序进行查找，这个顺序列表就存储在 BIOS 的配置中。
+
+当 BIOS 尝试从硬盘引导时，它会寻找[引导扇区](https://en.wikipedia.org/wiki/Boot_sector)。对于使用 [MBR 分区布局](https://en.wikipedia.org/wiki/Master_boot_record)的硬盘，引导扇区就是第一个 `512` 字节的扇区。其中前 `446` 字节用于存放引导代码，随后是 `64` 字节的分区表，最后两个字节必须是 `0x55` 和 `0xAA`。这两个字节相当于告诉 BIOS：“没错，这个设备是可引导的”。一旦 BIOS 找到有效的引导扇区，就会把它复制到固定的内存地址 `0x7C00` 处，然后跳转到该地址开始执行。
+
+一般来说，实模式下的内存映射如下：
+
+| 地址范围              | 描述                                 |
+|-----------------------|--------------------------------------|
+| 0x00000000-0x000003FF | 实模式中断向量表                     |
+| 0x00000400-0x000004FF | BIOS 数据区                          |
+| 0x00000500-0x00007BFF | 未使用                               |
+| 0x00007C00-0x00007DFF | 引导程序                             |
+| 0x00007E00-0x0009FBFF | 未使用                               |
+| 0x0009FC00-0x0009FFFF | 扩展 BIOS 数据区                     |
+| 0x000A0000-0x000BFFFF | 显存(VRAM)                           |
+| 0x000B0000-0x000B7FFF | 单色显示内存                         |
+| 0x000B8000-0x000BFFFF | 彩色显示内存                         |
+| 0x000C0000-0x000C7FFF | 显卡 ROM BIOS                        |
+| 0x000C8000-0x000EFFFF | BIOS 影子区                          |
+| 0x000F0000-0x000FFFFF | 系统 BIOS                            |
+
+我们可以做个简单的实验，编写一段非常原始的引导代码：
 
 ```assembly
-;
-; Note: this example is written in Intel Assembly syntax
-;
+;;
+;; Note: this example is written using NASM assembler
+;;
 [BITS 16]
-[ORG  0x7c00]
 
 boot:
+    ;; Symbol to print
     mov al, '!'
+    ;; TTY-style text output
     mov ah, 0x0e
+    ;; Display page number
     mov bh, 0x00
+    ;; Color
     mov bl, 0x07
-
+    ;; Interrupt call
     int 0x10
     jmp $
 
@@ -122,338 +160,407 @@ db 0x55
 db 0xaa
 ```
 
-构建并运行：
+你可以使用以下命令构建并运行这段代码：
 
-```
-nasm -f bin boot.nasm && qemu-system-x86_64 boot
-```
-
-这让 [QEMU](http://qemu.org) 使用刚才新建的 `boot` 二进制文件作为磁盘镜像。由于这个二进制文件是由上述汇编语言产生，它满足引导扇区(起始设为 `0x7c00`, 用Magic Bytes结束)的需求。QEMU将这个二进制文件作为磁盘镜像的主引导记录(MBR)。
-
-将看到:
-
-![Simple bootloader which prints only `!`](images/simple_bootloader.png)
-
-在这个例子中，这段代码被执行在16位的实模式，起始于内存0x7c00。之后调用 [0x10](http://www.ctyme.com/intr/rb-0106.htm) 中断打印 `!` 符号。用0填充剩余的510字节并用两个Magic Bytes `0xaa` 和 `0x55` 结束。
-
-可以使用 `objdump` 工具来查看转储信息：
-
-```
-nasm -f bin boot.nasm
-objdump -D -b binary -mi386 -Maddr16,data16,intel boot
+```bash
+nasm -f bin boot.S && qemu-system-x86_64 boot -nographic
 ```
 
-一个真实的启动扇区包含了分区表，以及用来启动系统的指令，而不是像我们上面的程序，只是输出了一个感叹号就结束了。从启动扇区的代码被执行开始，BIOS 就将系统的控制权转移给了引导程序，让我们继续往下看看引导程序都做了些什么。
+这条命令会让 [QEMU](https://www.qemu.org/) 虚拟机把我们刚刚构建出的 `boot` 二进制文件当作磁盘镜像来使用。由于上述汇编代码生成的二进制文件满足引导扇区的要求(我们在末尾写入了魔术字节序列)，QEMU 会把这个二进制文件视为磁盘镜像的主引导记录(MBR)。
 
-**NOTE**: 强调一点，上面的引导程序是运行在实模式下的，因此 CPU 是使用下面的公式进行物理地址的计算的：
-
-```
-PhysicalAddress = Segment * 16 + Offset
-```
-
-而且正如我前面所说的，在实模式下，CPU 只能使用16位的通用寄存器。16位寄存器能够表达的最大数值是：`0xffff` ，所以按照上面的公式计算出的最大物理地址是：
-
-```python
->>> hex((0xffff * 16) + 0xffff)
-'0x10ffef'
-```
-
-这个地址在 [8086](https://en.wikipedia.org/wiki/Intel_8086) 处理器下，将被转换成地址 `0x0ffef`, 原因是因为，8086 cpu 只有20位地址线，只能表示 `2^20 = 1MB` 的地址，而上面这个地址已经超出了 1MB 地址的范围，所以 CPU 就舍弃了最高位。
-
-实模式下的 1MB 地址空间分配表：
+如果一切操作正确，运行上述命令后你会看到类似下面的输出：
 
 ```
-0x00000000 - 0x000003FF - Real Mode Interrupt Vector Table
-0x00000400 - 0x000004FF - BIOS Data Area
-0x00000500 - 0x00007BFF - Unused
-0x00007C00 - 0x00007DFF - Our Bootloader
-0x00007E00 - 0x0009FFFF - Unused
-0x000A0000 - 0x000BFFFF - Video RAM (VRAM) Memory
-0x000B0000 - 0x000B7777 - Monochrome Video Memory
-0x000B8000 - 0x000BFFFF - Color Video Memory
-0x000C0000 - 0x000C7FFF - Video ROM BIOS
-0x000C8000 - 0x000EFFFF - BIOS Shadow Area
-0x000F0000 - 0x000FFFFF - System BIOS
+SeaBIOS (version 1.17.0-5.fc42)
+
+iPXE (https://ipxe.org) 00:03.0 CA00 PCI2.10 PnP PMM+06FCAEC0+06F0AEC0 CA00
+
+Booting from Hard Disk...
+!
 ```
 
-如果你的记性不错，在看到这张表的时候，一定会跳出来一个问题。在上面的章节中，我说了 CPU 执行的第一条指令是在地址 `0xFFFFFFF0` 处，这个地址远远大于 `0xFFFFF` ( 1MB )。那么实模式下的 CPU 是如何访问到这个地址的呢？文档 [coreboot](http://www.coreboot.org/Developer_Manual/Memory_map) 给出了答案:
+当然，真实的引导扇区为了加载操作系统，代码要比这“稍微”多一些，而不只是打印一个感叹号，不过拿它来做实验还是挺有意思的。在这个例子中，代码运行在 `16` 位实模式下：BIOS 把控制权交给引导扇区时，处理器本来就处于实模式，而 `[BITS 16]` 伪指令只是让 NASM 按 16 位模式生成指令编码。程序启动后会调用 [0x10](https://en.wikipedia.org/wiki/INT_10H) 中断，它只是打印出 `!` 符号。`times` 伪指令用零把二进制文件填充到第 `510` 个字节。最后，我们“硬编码”写入最后两个魔术字节 `0x55` 和 `0xAA`。要退出虚拟机，可以按下 `Ctrl+a x`。
 
+从这里开始，BIOS 就把控制权交给了引导程序。
+
+## 引导程序阶段
+
+能够引导 Linux 内核的引导程序有很多，比如 [GRUB 2](https://www.gnu.org/software/grub/)、[syslinux](http://www.syslinux.org/wiki/index.php/The_Syslinux_Project)、[systemd-boot](https://www.freedesktop.org/software/systemd/man/latest/systemd-boot.html) 等。Linux 内核定义了一套[引导协议](https://github.com/torvalds/linux/blob/master/Documentation/arch/x86/boot.rst)(Boot protocol)，规定了引导程序要支持 Linux 所必须满足的要求。在这一部分中，我们将简单看一下 GRUB 2 是如何完成加载的。
+
+接着前面的内容继续：BIOS 现在已经选好了启动设备，找到了其中的引导扇区，将其加载到内存，并把控制权交给了位于那里的代码。GRUB 2 引导程序由多个[阶段](https://www.gnu.org/software/grub/manual/grub/grub.html#Images)组成。第一阶段的引导代码位于源文件 [boot.S](https://github.com/rhboot/grub2/blob/master/grub-core/boot/i386/pc/boot.S) 中。由于第一个引导扇区的空间有限，这段代码只有一个目标：把 [core image](https://www.gnu.org/software/grub/manual/grub/html_node/Images.html) 加载到内存并跳转过去执行。
+
+core image 从 [diskboot.S](https://github.com/rhboot/grub2/blob/master/grub-core/boot/i386/pc/diskboot.S) 开始，它通常紧跟在磁盘的第一个扇区之后存放。`diskboot.S` 文件中的代码负责把 core image 的其余部分加载到内存中。core image 包含加载器本身的代码以及读取各种文件系统的驱动。整个 core image 加载到内存之后，程序会从 [grub_main](https://github.com/rhboot/grub2/blob/master/grub-core/kern/main.c) 函数继续执行。GRUB 在这里搭建它运行所需的环境：
+
+- 初始化控制台，以便显示消息和菜单。
+- 设置 root 设备，即 GRUB 读取模块和配置文件所用的磁盘。
+- 加载并解析 GRUB 配置文件。
+- 加载所需的模块。
+
+这些工作完成后，我们就能看到熟悉的 GRUB 菜单，从中选择想要加载的操作系统。当我们选中某个菜单项时，GRUB 会执行 [boot](https://www.gnu.org/software/grub/manual/grub/grub.html#boot) 命令来引导所选的操作系统。那么加载器究竟是如何加载 Linux 内核的呢？要回答这个问题，我们需要回到 Linux 内核的引导协议。
+
+从[文档](https://github.com/torvalds/linux/blob/master/Documentation/arch/x86/boot.rst)中可以了解到，引导程序必须把内核加载到内存，填充内核设置头中的一些字段，然后把控制权交给内核代码。内核映像以一个传统的引导扇区开头，后面紧跟着实模式的设置代码。映像的这一早期部分包含一个特殊的结构，称为内核设置头(kernel setup header)。它位于距内核映像起始处 `0x01F1` 的偏移位置，其中的字段描述了内核应当如何被加载和启动。我们可以查看引导阶段的[链接脚本](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld)来确认这个偏移值：
+
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/setup.ld#L70-L70 -->
+```linker-script
+	. = ASSERT(hdr == 0x1f1, "The setup header has the wrong offset!");
 ```
-0xFFFE_0000 - 0xFFFF_FFFF: 128 kilobyte ROM mapped into address space
-```
 
-`0xFFFFFFF0` 这个地址被映射到了 ROM，因此 CPU 执行的第一条指令来自于 ROM，而不是 RAM。
+内核[设置头](https://github.com/torvalds/linux/blob/master/arch/x86/boot/header.S)分为两部分，第一部分从以下字段开始：
 
-引导程序
---------------------------------------------------------------------------------
-
-在现实世界中，要启动 Linux 系统，有多种引导程序可以选择。比如 [GRUB 2](https://www.gnu.org/software/grub/) 和 [syslinux](http://www.syslinux.org/wiki/index.php/The_Syslinux_Project)。Linux内核通过 [Boot protocol](http://lxr.free-electrons.com/source/Documentation/x86/boot.txt?v=3.18) 来定义应该如何实现引导程序。在这里我们将只介绍 GRUB 2。
-
-现在 BIOS 已经选择了一个启动设备，并且将控制权转移给了启动扇区中的代码，在我们的例子中，启动扇区代码是 [boot.img](http://git.savannah.gnu.org/gitweb/?p=grub.git;a=blob;f=grub-core/boot/i386/pc/boot.S;hb=HEAD)。因为这段代码只能占用一个扇区，因此非常简单，只做一些必要的初始化，然后就跳转到 GRUB 2's core image 去执行。 Core image 的代码请参考 [diskboot.img](http://git.savannah.gnu.org/gitweb/?p=grub.git;a=blob;f=grub-core/boot/i386/pc/diskboot.S;hb=HEAD)，一般来说 core image 在磁盘上存储在启动扇区之后到第一个可用分区之前。core image 的初始化代码会把整个 core image （包括 GRUB 2的内核代码和文件系统驱动） 引导到内存中。 引导完成之后，[grub_main](http://git.savannah.gnu.org/gitweb/?p=grub.git;a=blob;f=grub-core/kern/main.c)将被调用。
-
-`grub_main` 初始化控制台，计算模块基地址，设置 root 设备，读取 grub 配置文件，加载模块。最后，将 GRUB 置于 normal 模式，在这个模式中，`grub_normal_execute` (from `grub-core/normal/main.c`) 将被调用以完成最后的准备工作，然后显示一个菜单列出所用可用的操作系统。当某个操作系统被选择之后，`grub_menu_execute_entry` 开始执行，它将调用 GRUB 的 `boot` 命令，来引导被选中的操作系统。
-
-就像 kernel boot protocol 所描述的，引导程序必须填充 kernel setup header （位于 kernel setup code 偏移 `0x01f1` 处）  的必要字段。kernel setup header的定义开始于 [arch/x86/boot/header.S](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18)：
-
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L233-L241 -->
 ```assembly
-	.globl hdr
+	.globl	hdr
 hdr:
-	setup_sects: .byte 0
-	root_flags:  .word ROOT_RDONLY
-	syssize:     .long 0
-	ram_size:    .word 0
-	vid_mode:    .word SVGA_MODE
-	root_dev:    .word 0
-	boot_flag:   .word 0xAA55
+		.byte setup_sects - 1
+root_flags:	.word ROOT_RDONLY
+syssize:	.long ZO__edata / 16
+ram_size:	.word 0			/* Obsolete */
+vid_mode:	.word SVGA_MODE
+root_dev:	.word 0			/* Default to major/minor 0/0 */
+boot_flag:	.word 0xAA55
 ```
 
-bootloader必须填充在 Linux boot protocol 中标记为 `write` 的头信息，比如 [type_of_loader](http://lxr.free-electrons.com/source/Documentation/x86/boot.txt?v=3.18#L354)，这些头信息可能来自命令行，或者通过计算得到。在这里我们不会详细介绍所有的 kernel setup header，我们将在需要的时候逐个介绍。不过，你可以自己通过 [boot protocol](http://lxr.free-electrons.com/source/Documentation/x86/boot.txt?v=3.18#L156) 来了解这些设置。
+在 Linux 引导协议中被标记为 `write` 或 `modify` 类型的设置头字段，可以由引导程序来填充。引导程序设置的值要么取自它的配置，要么在引导过程中计算得出。当然，我们不会对内核设置头的所有字段逐一进行完整的描述和解释，而是在研究内核代码的过程中遇到某个字段时，再仔细看看它。
 
-通过阅读 kernel boot protocol，在内核被引导入内存后，内存使用情况将如下表所示：
-
-```shell
-         | Protected-mode kernel  |
-100000   +------------------------+
-         | I/O memory hole        |
-0A0000   +------------------------+
-         | Reserved for BIOS      | Leave as much as possible unused
-         ~                        ~
-         | Command line           | (Can also be below the X+10000 mark)
-X+10000  +------------------------+
-         | Stack/heap             | For use by the kernel real-mode code.
-X+08000  +------------------------+
-         | Kernel setup           | The kernel real-mode code.
-         | Kernel boot sector     | The kernel legacy boot sector.
-       X +------------------------+
-         | Boot loader            | <- Boot sector entry point 0x7C00
-001000   +------------------------+
-         | Reserved for MBR/BIOS  |
-000800   +------------------------+
-         | Typically used by MBR  |
-000600   +------------------------+
-         | BIOS use only          |
-000000   +------------------------+
+根据 Linux 内核引导协议，内核加载完成后，内存布局如下：
 
 ```
+              ~                        ~
+              |  Protected-mode kernel |
+100000        +------------------------+
+              |  I/O memory hole       |
+0A0000        +------------------------+
+              |  Reserved for BIOS     |      Leave as much as possible unused
+              ~                        ~
+              |  Command line          |      (Can also be below the X+10000 mark)
+X+10000       +------------------------+
+              |  Stack/heap            |      For use by the kernel real-mode code.
+X+08000       +------------------------+
+              |  Kernel setup          |      The kernel real-mode code.
+              |  Kernel boot sector    |      The kernel legacy boot sector.
+X             +------------------------+
+              |  Boot loader           |      <- Boot sector entry point 0000:7C00
+001000        +------------------------+
+              |  Reserved for MBR/BIOS |
+000800        +------------------------+
+              |  Typically used by MBR |
+000600        +------------------------+
+              |  BIOS use only         |
+000000        +------------------------+
 
-所以当 bootloader 完成任务，将执行权移交给 kernel，kernel 的代码从以下地址开始执行：
-
+... where the address X is as low as the design of the boot loader permits.
 ```
-0x1000 + X + sizeof(KernelBootSector) + 1
-个人以为应该是 X + sizeof(KernelBootSector) + 1 因为 X 已经是一个具体的物理地址了，不是一个偏移
+
+可以看到，当引导程序把控制权交给内核时，执行会从内核引导扇区之后的位置开始，也就是地址 `X` 加上引导扇区的长度。`X` 的值取决于内核的加载方式。例如，如果我直接用 [qemu](https://www.qemu.org/) 加载内核，内核映像的起始地址位于 `0x10000`：
+
+```bash
+hexdump -C /tmp/dump | grep MZ
+00010000  4d 5a 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |MZ..............|
 ```
 
-上面的公式中， `X` 是 kernel bootsector 被引导入内存的位置。在我的机器上， `X` 的值是 `0x10000`，我们可以通过 memory dump 来检查这个地址：
+如果内核在构建时启用了 `CONFIG_EFI_STUB` 选项(大多数配置都会启用)，内核映像就以 `4D 5A` 字节开头，这一点在内核设置代码的开头就能看到：
 
-![kernel first address](images/kernel_first_address.png)
-
-到这里，引导程序完成它的使命，并将控制权移交给了 Linux kernel。下面我们就来看看 kernel setup code 都做了些什么。
-
-内核设置
---------------------------------------------------------------------------------
-
-经过上面的一系列操作，我们终于进入到内核了。不过从技术上说，内核还没有被运行起来，因为首先我们需要正确设置内核，启动内存管理，进程管理等等。内核设置代码的运行起点是 [arch/x86/boot/header.S](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18) 中定义的 [_start](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18#L293) 函数。 在 `_start` 函数开始之前，还有很多的代码，那这些代码是做什么的呢？
-
-实际上 `_start` 开始之前的代码是 kernel 自带的 bootloader。在很久以前，是可以使用这个 bootloader 来启动 Linux 的。不过在新的 Linux 中，这个 bootloader 代码已经不再启动 Linux 内核，而只是输出一个错误信息。 如果你运行下面的命令，直接使用 Linux 内核来启动，你会看到下图所示的错误：
-
-```
-qemu-system-x86_64 vmlinuz-3.18-generic
-```
-
-![Try vmlinuz in qemu](images/try_vmlinuz_in_qemu.png)
-
-为了能够作为 bootloader 来使用, `header.S` 开始处定义了 [MZ] [MZ](https://en.wikipedia.org/wiki/DOS_MZ_executable) 魔术数字, 并且定义了  [PE](https://en.wikipedia.org/wiki/Portable_Executable) 头，在 PE 头中定义了输出的字符串：
-
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L42-L46 -->
 ```assembly
+	.code16
+	.section ".bstext", "ax"
 #ifdef CONFIG_EFI_STUB
-# "MZ", MS-DOS header
-.byte 0x4d
-.byte 0x5a
-#endif
-...
-...
-...
-pe_header:
-	.ascii "PE"
-	.word 0
+	# "MZ", MS-DOS header
+	.word	IMAGE_DOS_SIGNATURE
 ```
 
-之所以代码需要这样写，这个是因为遵从 [UEFI](https://en.wikipedia.org/wiki/Unified_Extensible_Firmware_Interface) 的硬件需要这样的结构才能正常引导操作系统。
+如果你想得到类似的内存转储，可以按以下步骤操作。首先需要构建内核，如果你还不知道如何构建，可以在[这里](https://github.com/0xAX/linux-insides/blob/master/Contributing/linux-contributing-1.md)找到详细的说明。从上面的图中可以看到，`Protected-mode` 内核从 `0x100000` 开始。知道了这个地址，我们就可以在这里设置断点。首先，用下面的命令在 qemu 虚拟机中启动内核：
 
-去除这些作为 bootloader 使用的代码，真正的内核代码就从 `_start` 开始了：
-
-```
-// header.S line 292
-.globl _start
-_start:
-```
-
-其他的 bootloader (grub2 and others) 知道 _start 所在的位置（ 从 `MZ` 头开始偏移 `0x200` 字节 ），所以这些 bootloader 就会忽略所有在这个位置前的代码（这些之前的代码位于 `.bstext` 段中）， 直接跳转到这个位置启动内核。
-
-```
-//
-// arch/x86/boot/setup.ld
-//
-. = 0;                    // current position
-.bstext : { *(.bstext) }  // put .bstext section to position 0
-.bsdata : { *(.bsdata) }
+```bash
+qemu-system-x86_64 -kernel ./arch/x86/boot/bzImage \
+                   -nographic                      \
+                   -append "console=ttyS0 nokaslr" \
+                   -s -S
 ```
 
+虚拟机启动后，我们就可以把调试器连接上去，在入口点设置断点并获取转储：
+
+```bash
+gdb vmlinux
+(gdb) target remote :1234
+(gdb) hbreak *0x100000
+(gdb) c
+Continuing.
+
+Breakpoint 1, 0x0000000000100000 in ?? ()
+(gdb) dump binary memory /tmp/dump 0x0000 0x20000
+```
+
+之后你应该就能在 `/tmp/dump` 中找到这份转储了。
+
+如果我们使用 GRUB 2 引导程序来加载 Linux 内核，这个 `X` 地址将是 `0x90000`。我们来看看如何操作并验证这一点。首先需要准备一个包含内核和 GRUB 2 的镜像，为此执行以下命令：
+
+```bash
+qemu-img create hdd.img 64M
+parted hdd.img --script mklabel msdos
+parted hdd.img --script mkpart primary ext2 1MiB 100%
+parted hdd.img --script set 1 boot on
+LO_DEVICE=$(sudo losetup -f)
+sudo losetup -P "${LO_DEVICE}" hdd.img
+sudo mkfs.ext2 "${LO_DEVICE}"p1
+sudo mkdir -p /mnt/tmp
+sudo mount "${LO_DEVICE}"p1 /mnt/tmp
+sudo grub2-install \
+  --target=i386-pc \
+  --boot-directory=/mnt/tmp/boot \
+  "${LO_DEVICE}"
+sudo cp ./arch/x86/boot/bzImage /mnt/tmp/boot/
+sudo umount /mnt/tmp
+sudo losetup -d "${LO_DEVICE}"
+```
+
+现在可以用我们的镜像运行 qemu 虚拟机：
+
+```bash
+qemu-system-x86_64 -drive format=raw,file=hdd.img -m 256M -s -S -no-reboot -no-shutdown -vga virtio
+```
+
+用 [gdb](https://sourceware.org/gdb/) 调试器连接上去并设置断点：
+
+```bash
+gdb
+(gdb) target remote localhost:1234
+Remote debugging using localhost:1234
+(gdb) hbreak *0x90200
+Hardware assisted breakpoint 1 at 0x90200
+(gdb) c
+Continuing.
+```
+
+如果一切操作正确，你会在 qemu 窗口中看到 GRUB 2 的提示符。执行以下命令：
+
+```
+set pager=1
+set debug=all
+linux16 /boot/bzImage
+boot
+```
+
+在执行 `linux16` 命令的过程中，你会看到这样一行调试信息：
+
+```
+relocator: min_addr = 0x0, max_addr = 0xffffffff, target = 0x90000
+```
+
+这证实了内核映像将被加载到 `0x90000` 地址处。执行 `boot` 命令时，应当会触发断点。在调试器中执行 `i r` 命令，可以看到我们位于 `0x9020:0x0000`：
+
+```
+rip            0x0                 0x0
+cs             0x9020              36896
+```
+
+与上面 QEMU 的例子一样，我们在这里也可以获取一份内存转储，这次转储到 `0x100000`，以覆盖内核设置代码：
+
+```
+(gdb) dump binary memory /tmp/dump 0x0000 0x100000
+```
+
+现在可以检查内核映像是否已经在它应在的位置：
+
+```bash
+hexdump -C /tmp/dump | grep 00090000
+00090000  4d 5a 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |MZ..............|
+```
+
+我们可以看到同样的 `MZ` 头，Linux 内核映像正是从它开始的。此外，还可以查看 `0x90200` 地址处的内存，确认那里是内核设置代码的入口点以及内核设置头的第二部分：
+
+```bash
+hexdump -C /tmp/dump | grep 00090200
+00090200  eb 6a 48 64 72 53 0f 02  00 00 00 00 00 10 00 43  |.jHdrS.........C|
+```
+
+如果你在调试器命令行中继续执行 `si` 命令，就可以单步跟踪内核设置代码的早期执行过程。如果退出调试器，你会看到内核加载过程继续进行。
+
+## 内核设置阶段的开始
+
+现在，引导程序已经把 Linux 内核和内核设置代码加载到内存中，填好了头部的各个字段，随后跳转到了相应的内存地址。我们终于进入内核了 🎉
+
+严格来说，内核本身还没有开始运行，目前运行的只是早期的内核设置代码。首先，内核设置部分必须从实模式切换到[保护模式](https://en.wikipedia.org/wiki/Protected_mode)，然后再切换到[长模式](https://en.wikipedia.org/wiki/Long_mode)，配置内核解压器，最后解压内核并跳转过去。内核设置代码从 [arch/x86/boot/header.S](https://github.com/torvalds/linux/blob/master/arch/x86/boot/header.S) 中的 `_start` 符号处开始执行：
+
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L246-L256 -->
 ```assembly
-	.globl _start
 _start:
-	.byte 0xeb
-	.byte start_of_setup-1f
+		# Explicitly enter this as bytes, or the assembler
+		# tries to generate a 3-byte jump here, which causes
+		# everything else to push off to the wrong offset.
+		.byte	0xeb		# short (2-byte) jump
+		.byte	start_of_setup-1f
 1:
-	//
-	// rest of the header
-	//
+
+	# Part 2 of the header, from the old setup.S
+
+		.ascii	"HdrS"		# header signature
 ```
 
-`_start` 开始就是一个 `jmp` 语句（`jmp` 语句的 opcode 是 `0xeb` ），这个跳转语句是一个短跳转，跟在后面的是一个相对地址 （ `start_of_setup - 1f ` ）。在汇编代码中 `Nf` 代表了当前代码之后第一个标号为 `N` 的代码段的地址。回到我们的代码，在 `_start` 标号之后的第一个标号为 `1` 的代码段中包含了剩下的 setup header 结构。在标号为 `1` 的代码段结束之后，紧接着就是标号为 `start_of_setup` 的代码段 （这个代码段位于 `.entrytext` 代码区，这个代码段中的第一条指令实际上是内核开始执行之后的第一条指令） 。
+我们在这里遇到的第一条指令是 [jmp](https://en.wikipedia.org/wiki/JMP_(x86_instruction))，其操作码为 `0xEB`。第二个字节定义了要跳转的偏移量。正如 [Intel® 64 与 IA-32 架构软件开发者手册](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)中所述：
 
-下面让我们来看一下 GRUB2 的代码是如何跳转到 `_start` 标号处的。从 Linux 内核代码中，我们知道 `_start` 标号的代码位于偏移 `0x200` 处。在 GRUB2 的源代码中我们可以看到下面的代码：
+> 目标操作数指定的要么是绝对偏移量(即相对于代码段基址的偏移量)，要么是相对偏移量(即相对于 EIP 寄存器中指令指针当前值的有符号位移)。
+>
+> -- *Intel® 64 and IA-32 Architectures Software Developer's Manual*, vol. 2A, "JMP—Jump"
 
-```C
-  state.gs = state.fs = state.es = state.ds = state.ss = segment;
-  state.cs = segment + 0x20;
-```
+如果你以前没见过 `Nf` 这种写法，`1f` 表示代码中接下来出现的第一个标号 `1`。紧跟在这两个字节之后，我们可以看到标号 `1`，它正好位于内核设置头第二部分的开头之前。
 
-在我的机器上，因为我的内核代码被加载到了内存地址 `0x10000` 处，所以在上面的代码执行完成之后 `cs = 0x1020` （ 因此第一条指令的内存地址将是 `cs << 4 + 0 = 0x10200`，刚好是 `0x10000` 开始后的 `0x200` 处的指令）：
+在内核设置头的第二部分之后，是以 `start_of_setup` 标号开头的 `.entrytext` 段。这正是程序继续执行的地方：
 
-```
-fs = es = ds = ss = 0x1000
-cs = 0x1020
-```
-
-从 `start_of_setup` 标号开始的代码需要完成下面这些事情：
-
-* 将所有段寄存器的值设置成一样的内容
-* 设置堆栈
-* 设置 [bss](https://en.wikipedia.org/wiki/.bss) （静态变量区）
-* 跳转到 [main.c](http://lxr.free-electrons.com/source/arch/x86/boot/main.c?v=3.18) 开始执行代码
-
-段寄存器设置
---------------------------------------------------------------------------------
-
-首先，内核保证将 `ds` 和 `es` 段寄存器指向相同地址，随后，使用 `cld` 指令来清理方向标志位：
-
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L544-L547 -->
 ```assembly
+# End of setup header #####################################################
+
+	.section ".entrytext", "ax"
+start_of_setup:
+```
+
+那么我们是从哪里跳转过来的呢？内核设置代码从引导程序那里获得控制权后，第一条 `jmp` 指令位于已加载内核镜像起始处偏移 `0x200` 字节的位置。Linux 内核引导协议中提到了这一点：
+
+> 内核通过跳转到内核入口点来启动，该入口点位于实模式内核起始处的*段*偏移 0x20 处。
+>
+> -- *The Linux/x86 Boot Protocol*, "Running the Kernel"
+
+这同样适用于 GRUB 2 引导程序。我们可以在它的[源代码](https://github.com/rhboot/grub2/blob/master/grub-core/loader/i386/pc/linux.c)中看到：
+
+<!-- https://raw.githubusercontent.com/rhboot/grub2/refs/heads/master/grub-core/loader/i386/pc/linux.c#L60-L64 -->
+```C
+  segment = grub_linux_real_target >> 4;
+  state.gs = state.fs = state.es = state.ds = state.ss = segment;
+  state.sp = GRUB_LINUX_SETUP_STACK;
+  state.cs = segment + 0x20;
+  state.ip = 0;
+```
+
+这里的 `grub_linux_real_target` 是内核设置代码将被加载到的物理地址。正如我们在[上一节](#引导程序阶段)中看到的，这个地址是 `0x90000`。把它右移四位相当于除以 `16`，从而把物理地址转换为段值——这正是实模式内存分段的工作方式。
+
+接着，GRUB 在开始执行之前，把 `cs` 寄存器所指定的代码段设置为 `segment + 0x20`。为什么是 `0x20` 呢？我们回忆一下，在实模式下，物理地址的计算方式如下：
+
+```
+Physical = (cs << 4) + ip
+```
+
+当 `segment = 0x9000` 时，设置 `cs = 0x9000 + 0x20 = 0x9020` 且 `ip = 0`，可以得到：
+
+```
+Physical = (0x9020 << 4) + 0 = 0x90200
+```
+
+这意味着程序从物理地址 `0x90200` 开始执行，这里距离设置代码的加载位置正好偏移 `512` 字节。换句话说，这就是镜像中 `jmp` 指令所在地址的偏移量。
+
+跳转到 `start_of_setup` 标号之后，内核设置代码就进入了实际工作的第一个阶段：
+
+- 统一段寄存器
+- 建立有效的栈
+- 清空 `.bss` 段
+- 转入 C 代码
+
+在接下来的几节中，我们将逐一详细介绍这些步骤。
+
+### 统一段寄存器
+
+阅读 `x86_64` 的 Linux 内核引导协议，我们可以看到：
+
+> 进入时，ds = es = ss 应当指向实模式内核代码的起始处……
+>
+> -- *The Linux/x86 Boot Protocol*, "Running the Kernel"
+
+这正是我们在 `start_of_setup` 标号之后看到的第一个操作。首先，内核设置代码确保 `ds` 和 `es` 段寄存器指向同一个地址。接着，它使用 `cld` 指令清除[方向标志](https://en.wikipedia.org/wiki/Direction_flag)：
+
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L546-L551 -->
+```assembly
+	.section ".entrytext", "ax"
+start_of_setup:
+# Force %es = %ds
 	movw	%ds, %ax
 	movw	%ax, %es
 	cld
 ```
 
-就像我在上面一节中所写的， 为了能够跳转到 `_start` 标号出执行代码，grub2 将 `cs` 段寄存器的值设置成了 `0x1020`，这个值和其他段寄存器都是不一样的，因此下面的代码就是将 `cs` 段寄存器的值和其他段寄存器一致：
+这两件事都是为了稍后能够正确地清空 [bss](https://en.wikipedia.org/wiki/.bss) 段。从这里开始，我们可以确定 `ds` 和 `es` 段寄存器保存的是同一个值——`0x9000`。
 
+### 设置栈
+
+我们需要为 C 语言环境做好准备。下一步是设置栈。我们来看接下来的几行代码：
+
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L553-L561 -->
 ```assembly
-	pushw	%ds
-	pushw	$6f
-	lretw
-```
+# Apparently some ancient versions of LILO invoked the kernel with %ss != %ds,
+# which happened to work by accident for the old code.  Recalculate the stack
+# pointer if %ss is invalid.  Otherwise leave it alone, LOADLIN sets up the
+# stack behind its own code, so we can't blindly put it directly past the heap.
 
-上面的代码使用了一个小小的技巧来重置 `cs` 寄存器的内容，下面我们就来仔细分析。 这段代码首先将 `ds`寄存器的值入栈，然后将标号为 [6](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18#L494) 的代码段地址入栈 ，接着执行 `lretw` 指令，这条指令，将把标号为 `6` 的内存地址放入 `ip` 寄存器 （[instruction pointer](https://en.wikipedia.org/wiki/Program_counter)），将 `ds` 寄存器的值放入 `cs` 寄存器。 这样一来 `ds` 和 `cs` 段寄存器就拥有了相同的值。
-
-设置堆栈
---------------------------------------------------------------------------------
-
-绝大部分的 setup 代码都是为 C 语言运行环境做准备。在设置了 `ds` 和 `es` 寄存器之后，接下来 [step](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18#L467) 的代码将检查 `ss` 寄存器的内容，如果寄存器的内容不对，那么将进行更正：
-
-```assembly
 	movw	%ss, %dx
-	cmpw	%ax, %dx
+	cmpw	%ax, %dx	# %ds == %ss?
 	movw	%sp, %dx
-	je	2f
+	je	2f		# -> assume %sp is reasonably set
 ```
 
-当进入这段代码的时候， `ss` 寄存器的值可能是一下三种情况之一：
+这里我们比较 `ss` 和 `ds` 寄存器的值，确保两者相等，否则就修正 `ss`。
 
-* `ss` 寄存器的值是 0x10000 ( 和其他除了 `cs` 寄存器之外的所有寄存器的一样）
-* `ss` 寄存器的值不是 0x10000，但是 `CAN_USE_HEAP` 标志被设置了
-* `ss` 寄存器的值不是 0x10000，同时 `CAN_USE_HEAP` 标志没有被设置
+根据这段代码的注释，只有旧版本的 [LILO](https://en.wikipedia.org/wiki/LILO_(bootloader)) 引导程序才会把这两个寄存器设置为不同的值。因此我们跳过所有“边缘情况”，只考虑 `ss` 寄存器的值等于 `ds` 这一种情况。由于这两个寄存器的值相等，程序会跳转到标号 `2` 处：
 
-下面我们就来分析在这三中情况下，代码都是如何工作的：
-
-* `ss` 寄存器的值是 0x10000，在这种情况下，代码将直接跳转到标号为 `2` 的代码处执行:
-
-```
-2: 	andw	$~3, %dx
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L572-L578 -->
+```assembly
+2:	# Now %dx should point to the end of our stack space
+	andw	$~3, %dx	# dword align (might as well...)
 	jnz	3f
-	movw	$0xfffc, %dx
-3:  movw	%ax, %ss
-	movzwl %dx, %esp
-	sti
+	movw	$0xfffc, %dx	# Make sure we're not zero
+3:	movw	%ax, %ss
+	movzwl	%dx, %esp	# Clear upper half of %esp
+	sti			# Now we should have a working stack
 ```
 
-这段代码首先将 `dx` 寄存器的值（就是当前`sp` 寄存器的值）4字节对齐，然后检查是否为0（如果是0，堆栈就不对了，因为堆栈是从大地址向小地址发展的），如果是0，那么就将 `dx` 寄存器的值设置成 `0xfffc` （64KB地址段的最后一个4字节地址）。如果不是0，那么就保持当前值不变。接下来，就将 `ax` 寄存器的值（ 0x10000 ）设置到 `ss` 寄存器，并根据 `dx` 寄存器的值设置正确的 `sp`。这样我们就得到了正确的堆栈设置，具体请参考下图：
+此时，`dx` 寄存器中保存的是栈指针的值，它应当指向栈顶。栈指针的值为 `0x9000`，这是 GRUB 2 引导程序在加载 Linux 内核镜像时设置的。该地址的定义如下：
 
-![stack](images/stack1.png)
-
-* 下面让我们来看 `ss` != `ds`的情况，首先将 setup code 的结束地址 [_end](http://lxr.free-electrons.com/source/arch/x86/boot/setup.ld?v=3.18#L52) 写入 `dx` 寄存器。然后检查 `loadflags` 中是否设置了 `CAN_USE_HEAP` 标志。   根据 kernel boot protocol 的定义，[loadflags](http://lxr.free-electrons.com/source/arch/x86/boot/header.S?v=3.18#L321) 是一个标志字段。这个字段的 `Bit 7` 就是 `CAN_USE_HEAP` 标志：
-
-```
-Field name:	loadflags
-
-  This field is a bitmask.
-
-  Bit 7 (write): CAN_USE_HEAP
-	Set this bit to 1 to indicate that the value entered in the
-	heap_end_ptr is valid.  If this field is clear, some setup code
-	functionality will be disabled.
-```
-
-`loadflags` 字段其他可以设置的标志包括：
-
+<!-- https://raw.githubusercontent.com/rhboot/grub2/refs/heads/master/include/grub/i386/linux.h#L34-L34 -->
 ```C
-#define LOADED_HIGH	    (1<<0)
-#define QUIET_FLAG	    (1<<5)
-#define KEEP_SEGMENTS	(1<<6)
-#define CAN_USE_HEAP	(1<<7)
+#define GRUB_LINUX_SETUP_STACK		0x9000
 ```
 
-如果 `CAN_USE_HEAP` 被置位，那么将 `heap_end_ptr` 放入 `dx` 寄存器，然后加上 `STACK_SIZE` （最小堆栈大小是 512 bytes）。在加法完成之后，如果结果没有溢出（CF flag 没有置位，如果置位那么程序就出错了），那么就跳转到标号为 `2` 的代码处继续执行（这段代码的逻辑在1中已经详细介绍了），接着我们就得到了如下图所示的堆栈：
+下一步，内核设置代码把栈指针向下对齐到四字节边界。这是因为内核设置代码压栈和出栈的都是四字节的值。严格来说，这个操作并不是必需的，但它可以确保所有的栈访问都是对齐的。
 
-![stack](images/stack2.png)
+如果栈指针小于四(实际上通常意味着它为零)，就会被设置为 `0xFFFC`。这样栈指针就会指向栈段的顶部，而不是零。栈指针对齐之后，栈段和栈指针都有了有效的值，代码就可以安全地切换到 C 了。
 
-* 最后一种情况就是 `CAN_USE_HEAP` 没有置位， 那么我们就将 `dx` 寄存器的值加上 `STACK_SIZE`，然后跳转到标号为 `2` 的代码处继续执行，接着我们就得到了如下图所示的堆栈：
+从这里开始，内核设置代码就有了一个有效的栈，它从 `0x9000:0x9000` 开始向下增长：
 
-![minimal stack](images/minimal_stack.png)
+![早期的栈](./images/early-stack.svg)
 
-BSS 段设置
---------------------------------------------------------------------------------
+### BSS 段设置
 
-在转入 C 代码之前，内核设置代码还有最后两项准备工作：
+在内核设置代码切换到 C 代码之前，还必须完成最后两项工作：
 
 - 校验“魔数”签名
 - 清零 `.bss` 段
 
 首先来看签名校验：
 
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L588-L589 -->
 ```assembly
 	cmpl	$0x5a5aaa55, setup_sig
 	jne	setup_bad
 ```
 
-这段代码将链接器写入的常量 [`setup_sig`](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 与魔数 `0x5a5aaa55` 进行比较。若两者不等，内核设置代码便会跳转到 `setup_bad`，报告致命错误并停止执行。这项检查的目的是确认当前运行的是有效的 Linux 内核设置映像，且已被引导程序正确加载到预期位置。
+这段代码只是将链接器写入的常量 [setup_sig](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 与魔数 `0x5A5AAA55` 进行比较。若两者不等，内核设置代码便会报告致命错误并停止执行。这项检查的主要目的是确认当前运行的确实是有效的 Linux 内核设置映像，且已被引导程序加载到正确的位置。
 
-魔数校验通过后，此时段寄存器和栈均已就绪，剩下的唯一初始化工作便是清零 `.bss` 段。`.bss` 段用于存放静态分配但未显式初始化的数据；在将控制权移交给内核更高层的初始化代码之前，必须将这块内存清零。
+魔数校验通过后，加上段寄存器和栈都已处于正确的状态，剩下的唯一初始化工作便是清零 `.bss` 段。这段内存用于存放静态分配但未初始化的数据，在将控制权移交给内核更高层的初始化代码之前，必须将其清零。
 
-内核设置代码被加载到内存时，并不能保证这片区域的初始内容全为零。内核设置映像本身也无法提供这一保证，因为 `.bss` 段往往会延伸到设置代码实际加载的内存区域之外。通过计算实模式设置映像的大小，并与 `__bss_start`、`__bss_end` 两个符号的地址进行对比，我们就能验证这一点。内核设置代码的大小由设置头中的 `setup_sects` 字段决定：
+内核设置代码被加载到内存时，并不能保证这片区域已经全部为零。内核设置映像本身也无法保证这片区域的初始内容全为零，因为 `.bss` 段可能会延伸到内核设置代码所加载的内存区域之外。你可以通过计算内核设置代码的大小，并将其与 `__bss_start` 和 `__bss_end` 两个符号的地址进行对比来验证这一点。内核设置代码的大小由内核设置头中的 `setup_sects` 字段决定：
 
-> | 字段 | 值 |
-> | --- | --- |
-> | **字段名** | `setup_sects` |
-> | **类型** | 只读 |
-> | **偏移/大小** | `0x1f1/1` |
-> | **协议版本** | 全部 |
+> | 字段            | 值            |
+> | --------------- | ------------- |
+> | **字段名**      | `setup_sects` |
+> | **类型**        | 只读          |
+> | **偏移/大小**   | `0x1f1/1`     |
+> | **协议版本**    | 全部          |
 >
-> 内核设置代码的大小，以 512 字节的扇区为单位。若该字段为 `0`，则实际按 `4` 计算。
+> 设置代码的大小，以 512 字节的扇区为单位。若该字段为 `0`，则实际值为 `4`。
 >
 > 实模式代码由引导扇区和紧随其后的设置代码组成，其中引导扇区固定占一个 512 字节的扇区。
 >
-> ——《Linux/x86 引导协议》“头部字段详解”中的 `setup_sects` 字段
+> -- 《Linux/x86 引导协议》，“头部字段详解”，`setup_sects`
 
-在本次示例构建中，`setup_sects` 的值为 `31`。加上引导扇区，整个内核实模式映像的大小为 `(31 + 1) * 512 = 0x4000` 字节。在同一次构建的内核输出目录中，使用 [readelf](https://en.wikipedia.org/wiki/Readelf) 工具查看 `arch/x86/boot/setup.elf` 中的 `__bss_start` 与 `__bss_end` 符号，可以看到 `.bss` 段从偏移 `0x3f00` 开始，一直延伸至 `0x5280`，明显超出了映像末尾 `0x4000`：
+在我的构建中，该字段的值为 `31`，因此整个内核实模式部分的大小为 `(31 + 1) * 512 = 0x4000`。使用 [readelf](https://en.wikipedia.org/wiki/Readelf) 工具查看 `__bss_end` 和 `__bss_start` 符号，可以看到这片区域超出了 `0x4000`：
 
 ```bash
 readelf -a arch/x86/boot/setup.elf | grep "bss"
@@ -463,64 +570,64 @@ readelf -a arch/x86/boot/setup.elf | grep "bss"
    169: 00003f00     0 NOTYPE  GLOBAL DEFAULT   12 __bss_start
 ```
 
-弄清 `.bss` 段的用途以及清零的必要性之后，我们再来看内核设置代码具体是如何初始化这段内存的：
+弄清了 `.bss` 段是什么以及内核设置代码为什么要将其清零之后，我们来看看这段内存区域是如何初始化的：
 
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L592-L597 -->
 ```assembly
 	movw	$__bss_start, %di
 	movw	$_end+3, %cx
 	xorl	%eax, %eax
 	subw	%di, %cx
 	shrw	$2, %cx
-	rep; stosl
+	rep stosl
 ```
 
-这段代码的目标是将从 `__bss_start` 到 `_end` 的整片内存清零。清零操作由 `rep; stosl` 指令完成：`stosl` 会把 `eax` 寄存器中的值写入 `es:di` 指向的内存位置——这也正是我们在内核设置代码一开始就将 `es` 与 `ds` 设为相同值的原因；而 `rep` 前缀则根据 `cx` 寄存器的值，让后面的 `stosl` 重复执行相应次数。
+这段代码的主要目标是将 `__bss_start` 到 `_end` 之间的内存区域清零，也就是用零填充。清零操作由 `rep stos` 指令完成。该指令会把 `eax` 寄存器的值写入 `es:di` 指向的目标位置，这也正是我们在内核设置代码一开始就统一 `ds` 和 `es` 寄存器值的原因。`rep` 前缀则根据 `cx` 寄存器的值指定 `stos` 指令的重复次数。
 
-具体执行时，代码先确定待清零区域的边界：将起始偏移 [`__bss_start`](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 载入 `di`，把 `_end + 3` 载入 `cx`，并用 `xorl` 指令将整个 `eax` 寄存器清零。之所以给 `_end` 加上 3 字节，是因为 `stosl` 每次以双字为单位写入 4 字节；加 3 之后再执行 `subw` 减去起始偏移并通过 `shrw $2, %cx` 右移两位(即除以 4)，即可确保向上取整，覆盖末尾不足 4 字节的部分。边界、计数与零值准备妥当后，便由 `rep; stosl` 完成整段内存的清零。
+为了清零这段内存，我们首先设定它的边界：从 [__bss_start](https://github.com/torvalds/linux/blob/master/arch/x86/boot/setup.ld) 到 `_end + 3`。之所以给 `_end` 地址加上 `3` 字节，是因为我们要以双字为单位写入零，也就是每次写入四个字节。加上三个字节可以确保之后除以四时，内存区域末尾不足四字节的部分仍然能被覆盖。设定好内存区域的边界，并用 `xor` 指令将 `eax` 清零后，就由 `rep stosl` 来完成清零工作。
 
-上述代码执行完毕后，从 `__bss_start` 到 `_end` 的整片内存都已清零。正如前面 `readelf` 的输出所示，这两个符号都是相对于内核设置段起始位置的偏移量。在下图的示例中，引导程序将实模式内核设置映像加载到物理地址 `0x90000`(段地址为 `0x9000`)处，因此它们对应的物理地址分别为：
+这段代码执行的结果是，从 `__bss_start` 到 `_end` 的整片内存都被写入了零。正如前面 `readelf` 的输出所示，这些符号都是设置段内的偏移量。在我们的例子中，内核映像被加载到物理地址 `0x90000`，因此这些符号对应的地址为：
 
-- `__bss_start`：`0x90000 + 0x3f00 = 0x93f00`，指向 `.bss` 段的起始字节；
-- `__bss_end`：`0x90000 + 0x5280 = 0x95280`，指向紧接在 `.bss` 段之后的边界地址。
+- __bss_start - `0x90000 + 0x3f00 = 0x93F00`
+- __bss_end - `0x90000 + 0x5280 = 0x95280`
 
-下图展示了实模式设置映像、`.bss` 段与早期栈在内存中的相对布局。从低地址到高地址依次为内核引导扇区(Kernel boot sector)、设置头(Setup header)、内核设置代码(Kernel setup code)、`.bss` 段以及栈区域：`.bss` 段紧接在内核设置代码之后(`0x9000:0x3f00` 至 `0x9000:0x5280`)，而早期栈位于 `.bss` 段的高地址一侧，初始栈指针 `SS:SP` 指向 `0x9000:0x9000`(物理地址 `0x99000`)，在压栈时向低地址方向增长。
+下图展示了设置映像、`.bss` 段以及栈区域在内存中的布局：
 
-![实模式内核设置映像、.bss 段与早期栈的内存布局](images/early-bss.svg)
+![bss](./images/early-bss.svg)
 
 > [!IMPORTANT]
-> `__bss_start` 和 `__bss_end` 的偏移量取决于 Linux 内核版本与构建配置，对应的物理地址还取决于引导程序所采用的加载基址。你在自己机器上观察到的地址可能与图中示例不同。
+> `__bss_start` 和 `__bss_end` 的地址在你的机器上可能有所不同，并取决于 Linux 内核的版本。
 
-跳转到 main 函数
---------------------------------------------------------------------------------
+### 跳转到 C 代码
 
-到目前为止，我们完成了堆栈和 BSS 的设置，现在我们可以正式跳入 `main()` 函数来执行 C 代码了：
+到这里，我们已经初始化了[栈](#设置栈)和 [.bss](#bss-段设置) 段。最后一条汇编指令是跳转到 C 代码：
 
+<!-- https://raw.githubusercontent.com/torvalds/linux/refs/heads/master/arch/x86/boot/header.S#L600-L600 -->
 ```assembly
-	call main
+	calll	main
 ```
 
-`main()` 函数定义在 [arch/x86/boot/main.c](http://lxr.free-electrons.com/source/arch/x86/boot/main.c?v=3.18)，我们将在下一章详细介绍这个函数做了什么事情。
+`main()` 函数位于源代码文件 [arch/x86/boot/main.c](https://github.com/torvalds/linux/blob/master/arch/x86/boot/main.c) 中。
 
-结束语
---------------------------------------------------------------------------------
+那里发生了什么，我们将在下一部分中看到。
 
-本章到此结束了，在下一章中我们将详细介绍在 Linux 内核设置过程中调用的第一个 C 代码（ `main()` ），也将介绍诸如 `memset`, `memcpy`, `earlyprintk` 这些底层函数的实现，敬请期待。
+## 结论
 
-如果你有任何的问题或者建议，你可以留言，也可以直接发消息给我[twitter](https://twitter.com/0xAX)。
+关于 Linux 内核内幕的第一部分到此结束。如果你有任何问题或建议，欢迎在 X 上联系我 - [0xAX](https://twitter.com/0xAX)，或者给我发[邮件](mailto:anotherworldofworld@gmail.com)，也可以直接创建一个 [issue](https://github.com/0xAX/linux-insides/issues/new)。在下一部分中，我们将看到 Linux 内核设置过程中执行的第一段 C 代码，以及 `memset`、`memcpy` 等内存例程的实现、早期控制台的实现与初始化，等等。
 
 **如果你发现文中描述有任何问题，请提交一个 PR 到 [linux-insides-zh](https://github.com/hust-open-atom-club/linux-insides-zh) 。**
 
-相关链接
---------------------------------------------------------------------------------
+## 相关链接
 
-  * [Intel 80386 programmer's reference manual 1986](http://css.csail.mit.edu/6.858/2014/readings/i386.pdf)
-  * [Minimal Boot Loader for Intel® Architecture](https://www.cs.cmu.edu/~410/doc/minimal_boot.pdf)
-  * [8086](http://en.wikipedia.org/wiki/Intel_8086)
-  * [80386](http://en.wikipedia.org/wiki/Intel_80386)
-  * [Reset vector](http://en.wikipedia.org/wiki/Reset_vector)
-  * [Real mode](http://en.wikipedia.org/wiki/Real_mode)
-  * [Linux kernel boot protocol](https://www.kernel.org/doc/Documentation/x86/boot.txt)
-  * [CoreBoot developer manual](http://www.coreboot.org/Developer_Manual)
-  * [Ralf Brown's Interrupt List](http://www.ctyme.com/intr/int.htm)
-  * [Power supply](http://en.wikipedia.org/wiki/Power_supply)
-  * [Power good signal](http://en.wikipedia.org/wiki/Power_good_signal)
+以下是阅读本部分时可能对你有帮助的链接：
+
+- [Intel 80386 programmer's reference manual 1986](http://css.csail.mit.edu/6.858/2014/readings/i386.pdf)
+- [Minimal Boot Loader in Assembler with comments](https://github.com/Stefan20162016/linux-insides-code/blob/master/bootloader.asm)
+- [8086](https://en.wikipedia.org/wiki/Intel_8086)
+- [80386](https://en.wikipedia.org/wiki/Intel_80386)
+- [Reset vector](https://en.wikipedia.org/wiki/Reset_vector)
+- [Real mode](https://en.wikipedia.org/wiki/Real_mode)
+- [Linux kernel boot protocol](https://github.com/torvalds/linux/blob/master/Documentation/arch/x86/boot.rst)
+- [Ralf Brown's Interrupt List](https://wiki.osdev.org/Ralf_Brown%27s_Interrupt_List)
+- [Power supply](https://en.wikipedia.org/wiki/Power_supply)
+- [Power good signal](https://en.wikipedia.org/wiki/Power_good_signal)
